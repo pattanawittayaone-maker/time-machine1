@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Time Machine - Live Webcam Scanner</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@200;400;600&display=swap');
+        :root { --neon: #00f2ff; --gold: #ffd700; }
+
+        body {
+            margin: 0; background: #02050a; color: white;
+            font-family: 'Kanit', sans-serif; height: 100vh;
+            display: flex; flex-direction: column; overflow: hidden;
+        }
+
+        header { padding: 15px; text-align: center; }
+        h1 { margin: 0; color: var(--neon); text-shadow: 0 0 10px var(--neon); }
+
+        .workspace { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+
+        /* กรอบแสดงภาพกล้องสด */
+        .camera-box {
+            position: relative; width: 80vw; max-width: 500px; height: 350px;
+            border: 3px solid var(--neon); border-radius: 20px;
+            background: #000; overflow: hidden;
+            box-shadow: 0 0 20px rgba(0, 242, 255, 0.2);
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        canvas#photoCanvas { display: none; } /* ใช้สำหรับประมวลผลรูปถ่าย */
+
+        input[type="text"] {
+            margin-top: 15px; padding: 12px; width: 250px; border-radius: 8px;
+            border: 1px solid var(--neon); background: rgba(0,0,0,0.5); color: white;
+            text-align: center; font-family: 'Kanit'; font-size: 16px;
+        }
+
+        .warp-active { animation: warp 1.2s forwards ease-in; }
+        @keyframes warp { 100% { transform: scale(0) rotate(720deg); opacity: 0; filter: blur(20px); } }
+
+        /* คลังจดหมาย */
+        #archive { position: fixed; inset: 0; background: #050a0f; z-index: 100; display: none; padding: 20px; overflow-y: auto; }
+        .archive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 20px; padding: 20px; }
+        .envelope-item { width: 140px; height: 100px; background: #fff; border-radius: 5px; position: relative; cursor: pointer; color: #333; box-shadow: 0 5px 15px rgba(0,0,0,0.5); }
+        .envelope-item::before { content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 60%; background: #eee; clip-path: polygon(0 0, 100% 0, 50% 100%); border-bottom: 1px solid #ccc; }
+        .delete-btn { position: absolute; top: -10px; right: -10px; background: red; color: white; border: none; border-radius: 50%; width: 25px; height: 25px; cursor: pointer; z-index: 10; }
+
+        footer { padding: 30px; display: flex; gap: 15px; justify-content: center; }
+        .btn { padding: 12px 25px; border-radius: 10px; border: 1px solid var(--neon); background: none; color: var(--neon); cursor: pointer; font-family: 'Kanit'; font-weight: bold; }
+        .btn-capture { background: var(--neon); color: black; }
+
+        /* Modal เปิดดูรูป */
+        .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.9); display: none; z-index: 200; justify-content: center; align-items: center; }
+        .modal-content { background: white; padding: 15px; border-radius: 10px; max-width: 90%; }
+        .modal-content img { width: 100%; border-radius: 5px; }
+    </style>
+</head>
+<body>
+
+<header>
+    <h1>CHRONOS LIVE SCAN</h1>
+    <p>ส่องกระดาษหน้ากล้องแล้วกด "แชะ" ได้เลย!</p>
+</header>
+
+<div class="workspace">
+    <div class="camera-box" id="scannerFrame">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="photoCanvas"></canvas>
+    </div>
+    <input type="text" id="senderName" placeholder="ชื่อเจ้าของจดหมาย...">
+</div>
+
+<footer>
+    <button class="btn" onclick="openArchive()">เปิดคลัง 📁</button>
+    <button class="btn btn-capture" onclick="takePhoto()">แชะ! วาร์ปเลย 🚀</button>
+</footer>
+
+<div id="archive">
+    <div style="display:flex; justify-content: space-between; align-items:center;">
+        <h2>📁 แคปซูลกาลเวลา</h2>
+        <button class="btn" onclick="document.getElementById('archive').style.display='none'">กลับ</button>
+    </div>
+    <div class="archive-grid" id="grid"></div>
+</div>
+
+<div id="openModal" class="modal" onclick="this.style.display='none'">
+    <div class="modal-content" onclick="event.stopPropagation()">
+        <h3 id="modalName" style="color:#333; text-align:center;"></h3>
+        <img id="modalImg" src="">
+        <button class="btn" style="width:100%; margin-top:10px; color:#333; border-color:#ccc;" onclick="document.getElementById('openModal').style.display='none'">ปิด</button>
+    </div>
+</div>
+
+<script>
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('photoCanvas');
+    const senderName = document.getElementById('senderName');
+    let db;
+
+    // 1. เริ่มใช้งานกล้อง Webแคม
+    async function initCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { facingMode: "environment" }, // ใช้กล้องหลังถ้าเป็น iPad
+                audio: false 
+            });
+            video.srcObject = stream;
+        } catch (err) {
+            alert("ไม่สามารถเข้าถึงกล้องได้: " + err.message);
+        }
+    }
+    initCamera();
+
+    // 2. ฐานข้อมูล IndexedDB
+    const request = indexedDB.open("WebcamChronosDB", 1);
+    request.onupgradeneeded = e => {
+        db = e.target.result;
+        db.createObjectStore("letters", { keyPath: "id", autoIncrement: true });
+    };
+    request.onsuccess = e => db = e.target.result;
+
+    // 3. ฟังก์ชันถ่ายรูปและวาร์ป
+    function takePhoto() {
+        const name = senderName.value.trim() || "ผู้ลึกลับ";
+        const context = canvas.getContext('2d');
+        
+        // ตั้งขนาด canvas ตามวิดีโอจริง
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        
+        // วาดภาพจากวิดีโอลงบน canvas
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        
+        // แปลงเป็นรูปภาพ
+        const imgData = canvas.toDataURL('image/png');
+
+        // บันทึก
+        const tx = db.transaction("letters", "readwrite");
+        tx.objectStore("letters").add({
+            image: imgData,
+            name: name,
+            date: new Date().toLocaleString('th-TH')
+        });
+
+        // อนิเมชันวาร์ป
+        document.getElementById('scannerFrame').classList.add('warp-active');
+        setTimeout(() => {
+            alert("จดหมายของ " + name + " วาร์ปไปแล้ว!");
+            location.reload();
+        }, 1300);
+    }
+
+    // 4. ระบบคลังและลบ
+    function openArchive() {
+        const grid = document.getElementById('grid');
+        grid.innerHTML = '';
+        const tx = db.transaction("letters", "readonly");
+        tx.objectStore("letters").openCursor().onsuccess = e => {
+            const cursor = e.target.result;
+            if (cursor) {
+                const item = cursor.value;
+                const wrap = document.createElement('div');
+                wrap.style.position = 'relative';
+                wrap.innerHTML = `
+                    <button class="delete-btn" onclick="deleteItem(${item.id})">×</button>
+                    <div class="envelope-item" onclick="viewPhoto('${item.image}', '${item.name}')">
+                        <div style="position:absolute; bottom:5px; width:100%; text-align:center; font-size:10px;">${item.name}</div>
+                    </div>
+                `;
+                grid.appendChild(wrap);
+                cursor.continue();
+            }
+        };
+        document.getElementById('archive').style.display = 'block';
+    }
+
+    function viewPhoto(src, name) {
+        document.getElementById('modalImg').src = src;
+        document.getElementById('modalName').innerText = "จดหมายจาก: " + name;
+        document.getElementById('openModal').style.display = 'flex';
+    }
+
+    function deleteItem(id) {
+        if (confirm("ลบจดหมายฉบับนี้?")) {
+            const tx = db.transaction("letters", "readwrite");
+            tx.objectStore("letters").delete(id).onsuccess = () => openArchive();
+        }
+    }
+</script>
+</body>
+</html>
